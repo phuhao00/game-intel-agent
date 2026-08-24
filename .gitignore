@@ -1,0 +1,9 @@
+data/
+*.db
+__pycache__/
+*.pyc
+.venv/
+.env
+scrapy.log
+dashboard/node_modules/
+dashboard/dist/

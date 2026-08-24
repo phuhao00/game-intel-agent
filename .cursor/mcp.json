@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "game-intel-agent": {
+      "command": "python",
+      "args": ["-m", "mcp.server"],
+      "cwd": "e:/game-intel-agent",
+      "env": {
+        "GAME_INTEL_DB": "data/game_intel.db"
+      }
+    }
+  }
+}
