@@ -2,15 +2,26 @@
 
 from __future__ import annotations
 
+import logging
 import os
+import sqlite3
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from api import combos as combo_svc
+from api.cache import (
+    get_or_build,
+    invalidate as invalidate_cache,
+    register_warmer,
+    warm_caches_async,
+)
+from api.config import settings
 from api.crawl_service import PLATFORMS, crawl_service
 from api.db import connect, db_path, init_schema, is_empty
 from api.db_admin import (
@@ -23,14 +34,28 @@ from api.db_admin import (
     truncate_table,
     update_row,
 )
+from api.logging_config import setup_logging
+from api.security import ApiKeyMiddleware
 from api.tag_cleanup import purge_junk_tags
 from api.invest import invest_dashboard, invest_picks, invest_summary, invest_thesis
+from api.market import market_map
 from api.platforms import PLATFORM_LABELS
 from api.rankings_meta import RANKING_CATEGORIES, RANKING_PLATFORMS, default_category
 from api.rankings_service import fetch_rankings, snapshot_counts
 from api.seed import seed_demo_data
+from api import industry_intel as industry_svc
 from api import ua as ua_svc
+from api.industry_enrich import (
+    build_daily_digest,
+    get_digest,
+    get_weekly_analysis,
+    industry_enrich_service,
+)
+from api.industry_intel_service import industry_intel_service
 from api.ua_service import ua_news_service
+
+setup_logging()
+logger = logging.getLogger(__name__)
 
 
 def _demo_seed_enabled() -> bool:
@@ -68,8 +93,9 @@ def ensure_db() -> dict[str, Any]:
     try:
         init_schema(conn)
         combo_svc.ensure_combo_schema(conn)
-        # One-shot hygiene: remove historical store-feature junk (Family Sharing etc.)
-        junk_cleanup = purge_junk_tags(conn)
+        junk_cleanup = {"skipped": True}
+        if settings()["purge_tags_on_startup"]:
+            junk_cleanup = purge_junk_tags(conn)
         result: dict[str, Any] = {
             "seeded": False,
             "empty": is_empty(conn),
@@ -97,24 +123,45 @@ def ensure_db() -> dict[str, Any]:
         conn.close()
 
 
+def _warm_hot_aggregates() -> None:
+    """Pre-compute the heaviest dashboard aggregates so first paint is instant."""
+    invest_summary_api()
+    market_map_api(limit=24)
+    invest_board()
+    overview()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     ensure_db()
     crawl_service.start_scheduler()
     ua_news_service.start_scheduler()
+    industry_intel_service.start_scheduler()
+    register_warmer(_warm_hot_aggregates)
+    warm_caches_async()
     try:
         yield
     finally:
+        industry_intel_service.stop_scheduler()
         ua_news_service.stop_scheduler()
         crawl_service.stop_scheduler()
 
 
-app = FastAPI(title="Game Intel Dashboard API", version="0.1.0", lifespan=lifespan)
+_cfg = settings()
+app = FastAPI(
+    title="Game Intel Dashboard API",
+    version="0.2.0",
+    lifespan=lifespan,
+    docs_url="/docs" if _cfg["docs_enabled"] else None,
+    redoc_url="/redoc" if _cfg["docs_enabled"] else None,
+)
+app.add_middleware(ApiKeyMiddleware)
+_cors_origins = _cfg["cors_origins"] or (["*"] if not _cfg["production"] else [])
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
+    allow_origins=_cors_origins,
+    allow_credentials=bool(_cors_origins and _cors_origins != ["*"]),
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
@@ -123,13 +170,55 @@ def _row(r) -> dict[str, Any]:
     return dict(r) if r is not None else {}
 
 
+def _with_conn(fn, *args, **kwargs):
+    """Run an aggregate builder with a short-lived connection."""
+    conn = connect()
+    try:
+        return fn(conn, *args, **kwargs)
+    finally:
+        conn.close()
+
+
 @app.get("/api/health")
 def health():
     return {
         "ok": True,
         "service": "game-intel-dashboard",
         "db_path": str(db_path()),
+        "production": settings()["production"],
     }
+
+
+@app.get("/api/health/live")
+def health_live():
+    return {"ok": True, "service": "game-intel-dashboard"}
+
+
+@app.get("/api/health/ready")
+def health_ready():
+    checks: dict[str, str] = {}
+    try:
+        conn = connect()
+        conn.execute("SELECT 1")
+        row = conn.execute("SELECT COUNT(*) AS c FROM games").fetchone()
+        checks["database"] = f"ok ({int(row['c'])} games)"
+        conn.close()
+    except sqlite3.Error as exc:
+        checks["database"] = f"error: {exc}"
+        return JSONResponse(
+            status_code=503,
+            content={"ok": False, "checks": checks},
+        )
+
+    crawl = crawl_service.get_status()
+    checks["crawl_scheduler"] = "enabled" if crawl.get("schedule_enabled") else "disabled"
+    checks["last_crawl"] = crawl.get("last_success_at") or "never"
+    if crawl.get("busy"):
+        checks["crawl_job"] = "running"
+    elif crawl.get("last_job") and crawl["last_job"].get("status") == "degraded":
+        checks["crawl_job"] = "degraded"
+
+    return {"ok": True, "checks": checks, "db_path": str(db_path())}
 
 
 @app.post("/api/seed")
@@ -170,6 +259,7 @@ def reseed(force: bool = False):
             }
         seeded = seed_demo_data(conn)
         seeded["combo_enrich"] = combo_svc.enrich_combo_demo_data(conn)
+        invalidate_cache()
         return seeded
     finally:
         conn.close()
@@ -192,7 +282,9 @@ def db_cleanup_junk_tags():
     """Delete historical store-feature junk tags (Family Sharing / 云存档 / Steam 成就…)."""
     conn = connect()
     try:
-        return purge_junk_tags(conn)
+        result = purge_junk_tags(conn)
+        invalidate_cache()
+        return result
     finally:
         conn.close()
 
@@ -212,13 +304,17 @@ def db_table_list(
 @app.post("/api/db/tables/{table}")
 def db_table_create(table: str, body: DbRowPayload):
     """Insert a row (whitelist fields only)."""
-    return create_row(table, body.data)
+    result = create_row(table, body.data)
+    invalidate_cache()
+    return result
 
 
 @app.put("/api/db/tables/{table}/{row_id}")
 def db_table_update(table: str, row_id: int, body: DbRowPayload):
     """Update a row by id (whitelist fields only)."""
-    return update_row(table, row_id, body.data)
+    result = update_row(table, row_id, body.data)
+    invalidate_cache()
+    return result
 
 
 @app.delete("/api/db/tables/{table}/{row_id}")
@@ -231,15 +327,19 @@ def db_table_delete(
     ),
 ):
     """Delete a single row. Games with related rows require confirm_cascade=true."""
-    return delete_row(table, row_id, confirm_cascade=confirm_cascade)
+    result = delete_row(table, row_id, confirm_cascade=confirm_cascade)
+    invalidate_cache()
+    return result
 
 
 @app.post("/api/db/tables/{table}/batch-delete")
 def db_table_batch_delete(table: str, body: DbBatchDelete):
     """Batch delete by ids."""
-    return delete_rows_batch(
+    result = delete_rows_batch(
         table, body.ids, confirm_cascade=body.confirm_cascade
     )
+    invalidate_cache()
+    return result
 
 
 @app.post("/api/db/tables/{table}/truncate")
@@ -248,7 +348,9 @@ def db_table_truncate(
     confirm: bool = Query(False, description="必须为 true 才会清空"),
 ):
     """Dangerous: wipe all rows in a table."""
-    return truncate_table(table, confirm=confirm)
+    result = truncate_table(table, confirm=confirm)
+    invalidate_cache()
+    return result
 
 
 @app.get("/api/crawl/status")
@@ -340,6 +442,10 @@ def crawl_platform(
 
 @app.get("/api/overview")
 def overview():
+    return get_or_build("overview", _overview_impl)
+
+
+def _overview_impl():
     conn = connect()
     try:
         by_platform = platform_distribution(conn, "games")
@@ -409,11 +515,13 @@ def overview():
 @app.get("/api/invest/dashboard")
 def invest_board():
     """YC / early-investor insight board — real crawl only."""
-    conn = connect()
-    try:
-        return invest_dashboard(conn)
-    finally:
-        conn.close()
+    return get_or_build("invest:dashboard", lambda: _with_conn(invest_dashboard))
+
+
+@app.get("/api/market/map")
+def market_map_api(limit: int = Query(24, ge=4, le=40)):
+    """市场地图 — 品类供给/需求/质量/机会象限 + 角色行动建议（投资人/开发者/策划）。"""
+    return get_or_build(f"market:map:{limit}", lambda: _with_conn(market_map, limit=limit))
 
 
 @app.get("/api/invest/thesis")
@@ -430,11 +538,7 @@ def invest_thesis_api(tags: str | None = Query(None, description="Comma-separate
 @app.get("/api/invest/summary")
 def invest_summary_api():
     """Plain-language YC summary — hero cards + track list."""
-    conn = connect()
-    try:
-        return invest_summary(conn)
-    finally:
-        conn.close()
+    return get_or_build("invest:summary", lambda: _with_conn(invest_summary))
 
 
 @app.get("/api/invest/picks")
@@ -443,11 +547,10 @@ def invest_picks_api(
     limit: int = Query(24, ge=1, le=60),
 ):
     """Curated games with plain-language pick reasons."""
-    conn = connect()
-    try:
-        return invest_picks(conn, sort=sort, limit=limit)
-    finally:
-        conn.close()
+    return get_or_build(
+        f"invest:picks:{sort}:{limit}",
+        lambda: _with_conn(invest_picks, sort=sort, limit=limit),
+    )
 
 
 @app.get("/api/news")
@@ -592,6 +695,10 @@ def game_history(game_id: int, days: int = Query(30, ge=1, le=180)):
 
 @app.get("/api/tags")
 def tags_summary(tag_type: str | None = None):
+    return get_or_build(f"tags:summary:{tag_type}", lambda: _tags_summary_impl(tag_type))
+
+
+def _tags_summary_impl(tag_type: str | None = None):
     conn = connect()
     try:
         if tag_type:
@@ -629,6 +736,10 @@ def tags_summary(tag_type: str | None = None):
 @app.get("/api/trends/predict")
 def trend_predict():
     """Heuristic trend scores from genre frequency + recent news + rankings heat."""
+    return get_or_build("trends:predict", _trend_predict_impl)
+
+
+def _trend_predict_impl():
     conn = connect()
     try:
         genres = [
@@ -813,6 +924,10 @@ def rankings(
 
 @app.get("/api/platforms/stats")
 def platform_stats():
+    return get_or_build("platforms:stats", _platform_stats_impl)
+
+
+def _platform_stats_impl():
     conn = connect()
     try:
         stats = []
@@ -924,11 +1039,10 @@ def price_movers(limit: int = Query(10, ge=1, le=50)):
 @app.get("/api/tags/overview")
 def tags_overview(tag_type: str | None = None, limit: int = Query(80, ge=1, le=200)):
     """Normalized tag list with counts for Type Lab."""
-    conn = connect()
-    try:
-        return combo_svc.tags_overview(conn, tag_type=tag_type, limit=limit)
-    finally:
-        conn.close()
+    return get_or_build(
+        f"tags:overview:{tag_type}:{limit}",
+        lambda: _with_conn(combo_svc.tags_overview, tag_type=tag_type, limit=limit),
+    )
 
 
 @app.get("/api/tags/{tag}/insight")
@@ -947,11 +1061,10 @@ def combos_list(
     limit: int = Query(40, ge=1, le=100),
 ):
     """Co-occurrence combo ranking (e.g. MMO + RPG)."""
-    conn = connect()
-    try:
-        return combo_svc.list_combos(conn, min_count=min_count, limit=limit)
-    finally:
-        conn.close()
+    return get_or_build(
+        f"combos:list:{min_count}:{limit}",
+        lambda: _with_conn(combo_svc.list_combos, min_count=min_count, limit=limit),
+    )
 
 
 @app.get("/api/combos/query")
@@ -976,13 +1089,12 @@ def combos_multi_list(
     limit: int = Query(20, ge=1, le=100),
 ):
     """3+ tag co-occurrence ranking."""
-    conn = connect()
-    try:
-        return combo_svc.list_multi_combos(
-            conn, size=size, min_count=min_count, limit=limit
-        )
-    finally:
-        conn.close()
+    return get_or_build(
+        f"combos:multi:{size}:{min_count}:{limit}",
+        lambda: _with_conn(
+            combo_svc.list_multi_combos, size=size, min_count=min_count, limit=limit
+        ),
+    )
 
 
 @app.get("/api/combos/multi/query")
@@ -1009,11 +1121,10 @@ def combos_opportunities(
     min_single: int = Query(2, ge=1, le=20),
 ):
     """Scarce high-potential combos (hot singles, low co-occurrence)."""
-    conn = connect()
-    try:
-        return combo_svc.opportunities(conn, limit=limit, min_single=min_single)
-    finally:
-        conn.close()
+    return get_or_build(
+        f"combos:opps:{limit}:{min_single}",
+        lambda: _with_conn(combo_svc.opportunities, limit=limit, min_single=min_single),
+    )
 
 
 @app.get("/api/combos/ideas")
@@ -1110,10 +1221,120 @@ def ua_status():
     return ua_news_service.get_status()
 
 
+@app.get("/api/industry/meta")
+def industry_meta():
+    """行业情报源与分类说明。"""
+    return industry_svc.get_meta()
+
+
+@app.get("/api/industry/news")
+def industry_news(
+    category: str | None = Query(None, description="producer|direction|company|general|all"),
+    q: str | None = Query(None, max_length=120),
+    days: int = Query(30, ge=1, le=180),
+    limit: int = Query(50, ge=1, le=200),
+    lang: str = Query("both", description="en|zh|both — 显示语言偏好"),
+):
+    """制作人动向 / 玩法方向 / 公司战略 — 分类资讯流。"""
+    return industry_svc.get_news(category=category, q=q, days=days, limit=limit, lang=lang)
+
+
+@app.get("/api/industry/pulse")
+def industry_pulse(days: int = Query(14, ge=1, le=90)):
+    """行业脉搏：各分类热点 + 标题关键词。"""
+    return industry_svc.get_pulse(days=days)
+
+
+@app.get("/api/industry/companies")
+def industry_companies(limit: int = Query(30, ge=1, le=100)):
+    """全球游戏公司动向雷达。"""
+    return industry_svc.get_company_radar(limit=limit)
+
+
+@app.post("/api/industry/refresh")
+def industry_refresh(wait: bool = Query(False, description="true=同步等待完成")):
+    """拉取全球行业 RSS + Steam 官方新闻 + Reddit 讨论。"""
+    try:
+        job = industry_intel_service.start_refresh(wait=wait, trigger="manual")
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {
+        "job": asdict(job),
+        "async": not wait,
+        "status_url": "/api/industry/status",
+    }
+
+
+@app.get("/api/industry/status")
+def industry_status():
+    return industry_intel_service.get_status()
+
+
+@app.get("/api/industry/digest")
+def industry_digest(
+    date: str | None = Query(None, alias="date", description="YYYY-MM-DD"),
+    category: str | None = Query(None),
+):
+    """每日分类摘要（近24h rollup）。"""
+    return get_digest(digest_date=date, category=category)
+
+
+@app.get("/api/industry/analysis")
+def industry_analysis(days: int = Query(7, ge=1, le=90)):
+    """周报式汇总：分类计数 + 可选 LLM 简析。"""
+    return get_weekly_analysis(days=days)
+
+
+@app.post("/api/industry/enrich")
+def industry_enrich(
+    wait: bool = Query(False, description="true=同步等待完成"),
+    limit: int | None = Query(None, ge=1, le=200),
+    retry_failed: bool = Query(False, description="仅重试 failed 条目"),
+    process_all: bool = Query(False, description="循环处理直到无 pending"),
+):
+    """触发翻译/分析 enrichment（幂等，跳过已完成条目）。"""
+    try:
+        job = industry_enrich_service.start_enrich(
+            wait=wait,
+            limit=limit,
+            retry_failed=retry_failed,
+            process_all=process_all,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {
+        "job": asdict(job),
+        "async": not wait,
+        "status_url": "/api/industry/enrich/status",
+    }
+
+
+@app.get("/api/industry/enrich/status")
+def industry_enrich_status():
+    return industry_enrich_service.get_status()
+
+
+@app.post("/api/industry/digest/build")
+def industry_digest_build(
+    date: str | None = Query(None, alias="date"),
+    category: str | None = Query(None),
+):
+    """手动重建每日摘要。"""
+    return build_daily_digest(digest_date=date, category=category)
+
+
 def main():
     import uvicorn
 
-    uvicorn.run("api.main:app", host="127.0.0.1", port=8787, reload=True)
+    cfg = settings()
+    uvicorn.run(
+        "api.main:app",
+        host=cfg["host"],
+        port=cfg["port"],
+        reload=cfg["reload"],
+        workers=1 if cfg["reload"] else cfg["workers"],
+        log_level=os.environ.get("LOG_LEVEL", "info").lower(),
+    )
 
 
 if __name__ == "__main__":

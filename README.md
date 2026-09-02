@@ -35,8 +35,7 @@ scrapy crawl psn -a mode=all -a limit=40 -a fetch_details=1
 scrapy crawl itch -a mode=all -a limit=50
 
 # 启动 MCP Server（可选）
-# itch.io 部分网络会超时；GOG/Xbox/PSN 已验证可入库
-python -m mcp.server
+python -m game_intel_mcp.server
 ```
 
 ## 数据入库说明
@@ -199,6 +198,7 @@ curl -X POST "http://127.0.0.1:8787/api/ua/refresh"
 | 区块 | 内容 |
 |------|------|
 | 总览 | 指标、平台环图/柱状、资讯与价差 |
+| **市场地图** | 按角色（投资人/开发者/策划）给行动建议：机会象限散点、机会分排行、品类清单与代表作 |
 | **投资看板** | 面向 YC：机会矩阵、Why now、竞争密度、traction 代理、品类 Thesis |
 | **买量情报** | 平台目录、趋势、品类推荐、RSS 资讯、优化 Checklist |
 | 资讯流 | 多平台新闻 |
@@ -211,6 +211,7 @@ curl -X POST "http://127.0.0.1:8787/api/ua/refresh"
 相关 API：
 
 ```bash
+curl "http://127.0.0.1:8787/api/market/map"
 curl "http://127.0.0.1:8787/api/invest/dashboard"
 curl "http://127.0.0.1:8787/api/invest/thesis"
 curl "http://127.0.0.1:8787/api/invest/thesis?tags=Roguelike,Deck-building"
@@ -231,8 +232,15 @@ game-intel-agent/
 ├── mcp/                  # MCP Server + 查询工具
 ├── api/                  # FastAPI REST + crawl 调度 + invest/combos
 ├── dashboard/            # Vite + React + Recharts 看板
-├── skills/game-intel/    # Codex Harness Skill
+├── skills/game-intel/    # Skill 源文件（同步到各 Agent）
+├── .cursor/              # Cursor MCP + Skill
+├── .codex/               # Codex MCP 配置
+├── .claude/              # Claude Code Skill
+├── .codebuddy/           # Work Buddy Skill + 设置
+├── .mcp.json             # Claude / Work Buddy 共享 MCP
+├── CLAUDE.md             # Claude 项目上下文
 └── docs/
+    ├── AGENT_SETUP.md            # Cursor / Codex / Claude / Work Buddy 接入
     ├── PLATFORM_RESEARCH.md      # 各平台端点与合规调研
     └── CRAWLER_CAPABILITIES.md   # 爬虫能力：能爬什么、怎么爬
 ```
@@ -243,6 +251,50 @@ game-intel-agent/
 - `compare_prices(title)`
 - `get_platform_trends(platform, days)`
 - `get_taptap_rankings(category)`
+- `get_market_map(limit)` — 市场地图：品类供需指数、机会象限、按角色的行动建议
+- `get_invest_brief()` — 投资简报：结论卡 + 赛道清单（竞争度/口碑/置信度）
+
+## AI Agent 接入
+
+支持 **Cursor**、**Codex**、**Claude Code**、**Work Buddy**、**OpenCode** 五种助手，共享 MCP 与 Skill；根目录 `AGENTS.md` 为通用 Agent 操作指南：
+
+| Agent | MCP 配置 | Skill / 指南路径 |
+|-------|----------|------------|
+| Cursor | `.cursor/mcp.json` | `.cursor/skills/game-intel/` |
+| Codex | `.codex/config.toml` | `.agents/skills/game-intel/` + `AGENTS.md` |
+| Claude Code | `.mcp.json` | `.claude/skills/game-intel/` |
+| Work Buddy | `.mcp.json` | `.codebuddy/skills/game-intel/` |
+| OpenCode | `opencode.json` | `AGENTS.md` |
+
+Skill 源文件：`skills/game-intel/SKILL.md`。修改后运行：
+
+```bash
+python scripts/sync-agent-skills.py
+```
+
+详细接入步骤见 [docs/AGENT_SETUP.md](docs/AGENT_SETUP.md)。
+
+## 生产部署
+
+生产环境建议：
+
+```bash
+cp .env.example .env
+# 设置 APP_ENV=production, API_KEY, CORS_ORIGINS
+
+cd dashboard && npm run build
+docker compose up -d --build   # 或见 docs/DEPLOYMENT.md
+```
+
+关键能力：
+
+- **API 认证**：写操作（crawl/删库/seed）需 `X-API-Key`（`API_KEY` 环境变量）
+- **健康检查**：`/api/health/live` + `/api/health/ready`
+- **TapTap 合规爬取**：默认 `mode=pages`（解析 `/top/` 页面 + ld+json）
+- **MCP 修复**：包名 `game_intel_mcp`，避免与 pip `mcp` 冲突
+- **DB 维护**：`python scripts/prune_snapshots.py --days 90`
+
+完整指南：[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
 
 ## 合规提示
 

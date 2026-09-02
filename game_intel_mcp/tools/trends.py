@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any
 
-DEFAULT_DB = Path(__file__).resolve().parent.parent.parent / "data" / "game_intel.db"
+from game_intel_mcp.db import connect
 
 RANKING_CATEGORIES = ["hot", "played", "reserve", "sell", "new", "exclusive"]
 
@@ -19,11 +17,7 @@ def get_platform_trends(
     *,
     db_path: str | None = None,
 ) -> dict[str, Any]:
-    """
-    Aggregate price/rating/player trends for a platform over N days.
-    """
-    conn = sqlite3.connect(db_path or str(DEFAULT_DB))
-    conn.row_factory = sqlite3.Row
+    conn = connect(db_path)
     since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
     try:
         price_changes = conn.execute(
@@ -76,19 +70,13 @@ def get_taptap_rankings(
     limit: int = 20,
     db_path: str | None = None,
 ) -> dict[str, Any]:
-    """
-    Return latest TapTap ranking snapshot for a category.
-
-    category: hot | played | reserve | sell | new | exclusive
-    """
     if category not in RANKING_CATEGORIES:
         return {
             "error": f"unknown category: {category}",
             "valid_categories": RANKING_CATEGORIES,
         }
 
-    conn = sqlite3.connect(db_path or str(DEFAULT_DB))
-    conn.row_factory = sqlite3.Row
+    conn = connect(db_path)
     try:
         latest = conn.execute(
             """

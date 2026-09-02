@@ -1,7 +1,7 @@
 scrapy>=2.13
 scrapy-playwright>=0.0.34
 itemadapter>=0.9.0
-mcp>=1.0.0
+mcp>=2.0.0
 sqlalchemy>=2.0
 aiosqlite>=0.20
 httpx>=0.27

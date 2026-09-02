@@ -39,16 +39,7 @@ ITEM_PIPELINES = {
     "crawler.pipelines.SqlitePipeline": 300,
 }
 
-# Playwright — required for TapTap WAF warm-up fallback
-DOWNLOAD_HANDLERS = {
-    "http": "scrapy_playwright.handler.ScrapyPlaywrightDownloadHandler",
-    "https": "scrapy_playwright.handler.ScrapyPlaywrightDownloadHandler",
-}
-TWISTED_REACTOR = "twisted.internet.asyncioreactor.AsyncioSelectorReactor"
-PLAYWRIGHT_BROWSER_TYPE = "chromium"
-PLAYWRIGHT_LAUNCH_OPTIONS = {"headless": True}
-
-# Project defaults
+# Playwright is enabled per-spider (e.g. taptap) — not globally, to save RAM/startup time.
 STEAM_CC = "cn"
 STEAM_LANG = "schinese"
 EPIC_COUNTRY = "CN"

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import {
   api,
   formatPrice,
@@ -22,10 +22,6 @@ import {
   type ViewNavTarget,
 } from "./api";
 import { DetailDrawer, ErrorPanel, PlatformBadge, SkeletonBlock } from "./feedback";
-import { DataAdminPanel } from "./dataAdmin";
-import { ComboLabPanel } from "./comboLab";
-import { InvestPanel } from "./investPanel";
-import { UaPanel } from "./uaPanel";
 import {
   CatalogPanel,
   ComparePanel,
@@ -36,6 +32,32 @@ import {
   TagsPanel,
 } from "./panels";
 import { NAV, Sidebar, type ViewId } from "./Sidebar";
+
+// 重面板按需分包：首屏只加载总览所需代码，切换视图时再拉取对应 chunk
+const DataAdminPanel = lazy(() =>
+  import("./dataAdmin").then((m) => ({ default: m.DataAdminPanel })),
+);
+const ComboLabPanel = lazy(() =>
+  import("./comboLab").then((m) => ({ default: m.ComboLabPanel })),
+);
+const IndustryPanel = lazy(() =>
+  import("./industryPanel").then((m) => ({ default: m.IndustryPanel })),
+);
+const InvestPanel = lazy(() =>
+  import("./investPanel").then((m) => ({ default: m.InvestPanel })),
+);
+const UaPanel = lazy(() => import("./uaPanel").then((m) => ({ default: m.UaPanel })));
+const MarketPanel = lazy(() =>
+  import("./marketPanel").then((m) => ({ default: m.MarketPanel })),
+);
+
+function PanelFallback() {
+  return (
+    <div className="panel">
+      <SkeletonBlock rows={8} tall />
+    </div>
+  );
+}
 
 type DashStatic = {
   overview: Overview;
@@ -427,6 +449,10 @@ export default function App() {
               <p className="muted" style={{ margin: 0 }}>
                 多选标签分析共现 · 发现稀缺组合 · 收藏创新创意
               </p>
+            ) : view === "market" ? (
+              <p className="muted" style={{ margin: 0 }}>
+                机会象限 · 品类供需 · 按角色给行动建议
+              </p>
             ) : view === "invest" ? (
               <p className="muted" style={{ margin: 0 }}>
                 白话结论 · 值得看的赛道 · 具体游戏 · 时间窗口
@@ -434,6 +460,10 @@ export default function App() {
             ) : view === "ua" ? (
               <p className="muted" style={{ margin: 0 }}>
                 平台目录 · 趋势方向 · 品类推荐 · 买量资讯 · 优化清单
+              </p>
+            ) : view === "industry" ? (
+              <p className="muted" style={{ margin: 0 }}>
+                制作人动向 · 方向实验 · 公司战略 · 行业脉搏
               </p>
             ) : (
               <>
@@ -506,6 +536,7 @@ export default function App() {
         </header>
 
         <div key={view} className="view-enter">
+          <Suspense fallback={<PanelFallback />}>
           {view === "overview" ? (
             <OverviewPanel
               overview={staticData.overview}
@@ -521,6 +552,14 @@ export default function App() {
               onOpenInvest={() => setView("invest")}
             />
           ) : null}
+          {view === "market" ? (
+            <MarketPanel
+              dataEpoch={reloadKey}
+              onNavigate={navigateFromInvest}
+              onTriggerCrawl={triggerCrawl}
+              crawlBusy={crawlBusy || !!crawlStatus?.busy}
+            />
+          ) : null}
           {view === "invest" ? (
             <InvestPanel
               onTriggerCrawl={triggerCrawl}
@@ -532,6 +571,7 @@ export default function App() {
             />
           ) : null}
           {view === "ua" ? <UaPanel seedTags={uaSeedTags} /> : null}
+          {view === "industry" ? <IndustryPanel /> : null}
           {view === "news" ? <NewsPanel news={news} loading={listLoading} /> : null}
           {view === "history" ? (
             <HistoryPanel
@@ -600,6 +640,7 @@ export default function App() {
             <ComboLabPanel key={comboSeedKey} seedTags={comboSeedTags} />
           ) : null}
           {view === "data" ? <DataAdminPanel /> : null}
+          </Suspense>
         </div>
       </div>
 

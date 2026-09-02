@@ -2,8 +2,10 @@ import { PLATFORM_IDS, PLATFORM_NAMES, shortDateTime, type CrawlStatus } from ".
 
 export type ViewId =
   | "overview"
+  | "market"
   | "invest"
   | "ua"
+  | "industry"
   | "news"
   | "history"
   | "tags"
@@ -17,10 +19,12 @@ type NavItem = { id: ViewId; label: string; desc: string };
 
 const NAV_BY_ID: Record<ViewId, Omit<NavItem, "id">> = {
   overview: { label: "总览", desc: "指标与快览" },
+  market: { label: "市场地图", desc: "什么类型有市场，按角色一眼看懂" },
   invest: { label: "投资机会", desc: "30 秒看懂该投什么方向" },
   combos: { label: "类型实验室", desc: "玩法组合洞察" },
   tags: { label: "趋势", desc: "标签与预测" },
   ua: { label: "买量情报", desc: "平台·趋势·推荐" },
+  industry: { label: "行业情报", desc: "制作人·方向·公司动向" },
   news: { label: "资讯", desc: "多平台资讯流" },
   history: { label: "曲线", desc: "价格评分在线" },
   compare: { label: "比价", desc: "跨平台对比" },
@@ -30,7 +34,7 @@ const NAV_BY_ID: Record<ViewId, Omit<NavItem, "id">> = {
 };
 
 const NAV_GROUPS: { title: string; ids: ViewId[] }[] = [
-  { title: "洞察", ids: ["overview", "invest", "combos", "tags", "ua"] },
+  { title: "洞察", ids: ["overview", "market", "invest", "combos", "tags", "ua", "industry"] },
   { title: "数据", ids: ["news", "history", "compare", "rankings", "catalog"] },
   { title: "系统", ids: ["data"] },
 ];

@@ -2,28 +2,20 @@
 
 from __future__ import annotations
 
-import sqlite3
-from pathlib import Path
 from typing import Any
 
-DEFAULT_DB = Path(__file__).resolve().parent.parent.parent / "data" / "game_intel.db"
+from game_intel_mcp.db import connect
 
 
 def compare_prices(
     title: str,
     *,
     db_path: str | None = None,
-    fuzzy: bool = True,
+    fuzzy: bool = True,  # noqa: ARG001 — reserved
 ) -> dict[str, Any]:
-    """
-    Compare latest prices for games matching title across Steam/Epic/TapTap.
-
-    Uses game_links table when available; falls back to title LIKE match.
-    """
-    conn = sqlite3.connect(db_path or str(DEFAULT_DB))
-    conn.row_factory = sqlite3.Row
+    conn = connect(db_path)
     try:
-        pattern = f"%{title}%"
+        pattern = f"%{title[:200]}%"
         games = conn.execute(
             """
             SELECT g.*, ps.price, ps.original_price, ps.discount_pct,
@@ -35,6 +27,7 @@ def compare_prices(
             )
             WHERE g.title LIKE ? COLLATE NOCASE
             ORDER BY g.platform, g.title
+            LIMIT 100
             """,
             (pattern,),
         ).fetchall()

@@ -185,6 +185,7 @@ export type RangeDays = 7 | 30 | 90;
 export type ViewNavTarget = {
   view:
     | "overview"
+    | "market"
     | "invest"
     | "ua"
     | "news"
@@ -194,7 +195,8 @@ export type ViewNavTarget = {
     | "compare"
     | "rankings"
     | "catalog"
-    | "data";
+    | "data"
+    | "industry";
   q?: string;
   tags?: string[];
 };
@@ -209,8 +211,14 @@ function qs(params: Record<string, string | number | undefined | null>) {
   return s ? `?${s}` : "";
 }
 
+const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, "") ?? "";
+
+function apiPath(path: string): string {
+  return `${API_BASE}${path}`;
+}
+
 async function get<T>(path: string): Promise<T> {
-  const res = await fetch(path);
+  const res = await fetch(apiPath(path));
   if (!res.ok) throw new Error(`${res.status} ${path}`);
   return res.json() as Promise<T>;
 }
@@ -250,10 +258,17 @@ export type CrawlStatus = {
   itch_proxy_hint?: string | null;
 };
 
+const API_KEY = (import.meta.env.VITE_API_KEY as string | undefined)?.trim() ?? "";
+
+function authHeaders(extra?: Record<string, string>): Record<string, string> | undefined {
+  if (!API_KEY) return extra;
+  return { ...extra, "X-API-Key": API_KEY };
+}
+
 async function post<T>(path: string, body?: unknown): Promise<T> {
-  const res = await fetch(path, {
+  const res = await fetch(apiPath(path), {
     method: "POST",
-    headers: body ? { "Content-Type": "application/json" } : undefined,
+    headers: authHeaders(body ? { "Content-Type": "application/json" } : undefined),
     body: body ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) {
@@ -270,9 +285,9 @@ async function post<T>(path: string, body?: unknown): Promise<T> {
 }
 
 async function put<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(path, {
+  const res = await fetch(apiPath(path), {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(body),
   });
   if (!res.ok) {
@@ -289,7 +304,10 @@ async function put<T>(path: string, body: unknown): Promise<T> {
 }
 
 async function del<T>(path: string): Promise<T> {
-  const res = await fetch(path, { method: "DELETE" });
+  const res = await fetch(apiPath(path), {
+    method: "DELETE",
+    headers: authHeaders(),
+  });
   if (!res.ok) {
     let detail = `${res.status} ${path}`;
     try {
@@ -736,6 +754,65 @@ export type InvestDashboard = {
   message: string | null;
 };
 
+export type MarketQuadrantId = "opportunity" | "red_sea" | "niche" | "ebb";
+
+export type MarketGenre = {
+  tag: string;
+  plain: string;
+  subtitle: string;
+  game_count: number;
+  share_pct: number;
+  avg_score: number | null;
+  rated_n: number;
+  avg_price: number | null;
+  free_share_pct: number;
+  players_online: number;
+  news_mentions: number;
+  new_30d: number;
+  ranking_hits: number;
+  platforms: Record<string, number>;
+  top_games: {
+    id: number;
+    title: string;
+    platform: string;
+    score: number | null;
+    price: number | null;
+    is_free: number | null;
+    store_url: string | null;
+  }[];
+  supply_index: number;
+  demand_index: number;
+  quality_index: number | null;
+  opportunity_score: number;
+  quadrant: MarketQuadrantId | string;
+  quadrant_label: string;
+  verdict: string;
+  verdict_reason: string;
+  confidence: "high" | "medium" | "low" | string;
+  insufficient: boolean;
+};
+
+export type MarketRoleAdvice = { title: string; actions: string[] };
+
+export type MarketMap = {
+  as_of: string | null;
+  empty: boolean;
+  message: string | null;
+  sample: {
+    games: number;
+    genres: number;
+    news_30d?: number;
+    ranked_games_14d?: number;
+  };
+  signals_available?: Record<string, boolean>;
+  headline?: string;
+  genres: MarketGenre[];
+  quadrants: Record<string, { label: string; hint: string }>;
+  roles: Partial<Record<"investor" | "developer" | "planner", MarketRoleAdvice>>;
+  risk_notes: string[];
+  source?: string;
+};
+
 export type InvestThesis = {
   empty: boolean;
   message: string | null;
@@ -784,8 +861,98 @@ export type UaStatus = {
   busy: boolean;
 };
 
+export type IndustryNewsItem = {
+  id: number;
+  category: string;
+  title: string;
+  url: string | null;
+  summary: string | null;
+  published_at: string | null;
+  captured_at: string;
+  title_zh?: string | null;
+  summary_zh?: string | null;
+  analysis_zh?: string | null;
+  tags?: string[];
+  entities?: string[];
+  translation_status?: "pending" | "done" | "failed" | "skipped";
+  display_title?: string;
+  display_summary?: string | null;
+};
+
+export type IndustryDigestItem = {
+  digest_date: string;
+  category: string;
+  summary_zh: string | null;
+  highlights: { news_id: number; title: string; url: string | null; analysis: string | null }[];
+  item_count: number;
+  created_at: string;
+};
+
+export type IndustryAnalysis = {
+  days: number;
+  total: number;
+  counts: Record<string, number>;
+  enriched_done: number;
+  brief_zh: string;
+  llm: string;
+};
+
+export type IndustryEnrichStatus = {
+  enabled: boolean;
+  has_api_key: boolean;
+  model?: string;
+  busy: boolean;
+  translation_stats?: {
+    total: number;
+    pending: number;
+    done: number;
+    failed: number;
+    skipped: number;
+    none: number;
+  };
+  last_job: CrawlJob | null;
+  current_job: CrawlJob | null;
+};
+
+export type IndustryPulse = {
+  days: number;
+  counts: Record<string, number>;
+  highlights: Record<string, { title: string; url: string | null; summary: string | null; published_at: string | null; captured_at: string }[]>;
+  hot_keywords: { term: string; count: number }[];
+  total: number;
+  as_of: string | null;
+};
+
+export type IndustryCompanyItem = {
+  title: string;
+  url: string | null;
+  summary: string | null;
+  published_at: string | null;
+  captured_at: string;
+  platform_id: string;
+  entities: string[];
+};
+
+export type IndustryStatus = {
+  schedule_enabled: boolean;
+  interval_hours: number;
+  last_success_at: string | null;
+  next_run_at: string | null;
+  current_job: CrawlJob | null;
+  last_job: CrawlJob | null;
+  busy: boolean;
+};
+
+export const INDUSTRY_CATEGORIES: { id: string; label: string }[] = [
+  { id: "producer", label: "制作人动向" },
+  { id: "direction", label: "方向实验" },
+  { id: "company", label: "公司战略" },
+  { id: "general", label: "综合" },
+];
+
 export const api = {
   overview: () => get<Overview>("/api/overview"),
+  marketMap: (limit = 24) => get<MarketMap>(`/api/market/map${qs({ limit })}`),
   investDashboard: () => get<InvestDashboard>("/api/invest/dashboard"),
   investSummary: () => get<InvestSummary>("/api/invest/summary"),
   investPicks: (sort = "opportunity", limit = 24) =>
@@ -982,6 +1149,53 @@ export const api = {
       `/api/ua/refresh${qs({ wait: wait ? "true" : "false" })}`,
     ),
   uaStatus: () => get<UaStatus>("/api/ua/status"),
+
+  // Industry intelligence (行业情报)
+  industryMeta: () =>
+    get<{
+      categories: Record<string, string>;
+      feed_count: number;
+      disclaimer: string;
+      source: string;
+    }>("/api/industry/meta"),
+  industryNews: (opts: { category?: string; q?: string; days?: number; limit?: number } = {}) =>
+    get<{ items: IndustryNewsItem[]; total: number; category: string; days: number; q?: string | null }>(
+      `/api/industry/news${qs({
+        category: opts.category,
+        q: opts.q,
+        days: opts.days ?? 30,
+        limit: opts.limit ?? 50,
+      })}`,
+    ),
+  industryPulse: (days = 14) => get<IndustryPulse>(`/api/industry/pulse${qs({ days })}`),
+  industryCompanies: (limit = 30) =>
+    get<{ items: IndustryCompanyItem[]; entity_pool_size: number }>(
+      `/api/industry/companies${qs({ limit })}`,
+    ),
+  industryRefresh: (wait = false) =>
+    post<{ job: CrawlJob; async: boolean; status_url: string }>(
+      `/api/industry/refresh${qs({ wait: wait ? "true" : "false" })}`,
+    ),
+  industryStatus: () => get<IndustryStatus>("/api/industry/status"),
+  industryDigest: (opts: { date?: string; category?: string } = {}) =>
+    get<{ digest_date: string; category: string; items: IndustryDigestItem[] }>(
+      `/api/industry/digest${qs({ date: opts.date, category: opts.category })}`,
+    ),
+  industryAnalysis: (days = 7) =>
+    get<IndustryAnalysis>(`/api/industry/analysis${qs({ days })}`),
+  industryEnrich: (
+    wait = false,
+    opts: { limit?: number; retryFailed?: boolean; processAll?: boolean } = {},
+  ) =>
+    post<{ job: CrawlJob; async: boolean; status_url: string }>(
+      `/api/industry/enrich${qs({
+        wait: wait ? "true" : "false",
+        limit: opts.limit,
+        retry_failed: opts.retryFailed ? "true" : undefined,
+        process_all: opts.processAll ? "true" : undefined,
+      })}`,
+    ),
+  industryEnrichStatus: () => get<IndustryEnrichStatus>("/api/industry/enrich/status"),
 };
 
 export const PLATFORM_COLORS: Record<string, string> = {

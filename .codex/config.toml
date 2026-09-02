@@ -1,0 +1,12 @@
+# Game Intel Agent — 项目级 Codex MCP 配置
+# 需将本项目标记为 trusted 后才会加载
+
+[mcp_servers.game-intel-agent]
+command = "python"
+args = ["-m", "game_intel_mcp.server"]
+cwd = "."
+startup_timeout_sec = 15
+tool_timeout_sec = 60
+
+[mcp_servers.game-intel-agent.env]
+GAME_INTEL_DB = "data/game_intel.db"

@@ -1,0 +1,13 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "game-intel-agent": {
+      "type": "local",
+      "command": ["python", "-m", "game_intel_mcp.server"],
+      "enabled": true,
+      "environment": {
+        "GAME_INTEL_DB": "data/game_intel.db"
+      }
+    }
+  }
+}

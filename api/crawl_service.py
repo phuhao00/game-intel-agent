@@ -39,7 +39,7 @@ SPIDER_ARGS: dict[str, list[str]] = {
     "epic": ["-a", "mode=free_and_search", "-a", "count=80"],
     "taptap": [
         "-a",
-        "mode=rankings",
+        "mode=pages",
         "-a",
         "category=all",
         "-a",
@@ -104,6 +104,12 @@ def _parse_iso(value: str | None) -> datetime | None:
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
+
+
+def _default_schedule_enabled() -> bool:
+    if os.environ.get("APP_ENV", "").strip().lower() == "production":
+        return False
+    return True
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -216,7 +222,7 @@ class CrawlService:
 
     def _load_config(self) -> CrawlConfig:
         cfg = CrawlConfig(
-            enabled=_env_bool("CRAWL_SCHEDULE_ENABLED", True),
+            enabled=_env_bool("CRAWL_SCHEDULE_ENABLED", _default_schedule_enabled()),
             interval_minutes=_env_int("CRAWL_INTERVAL_MINUTES", 360, minimum=5),
             max_concurrency=_env_int("CRAWL_MAX_CONCURRENCY", 3, minimum=1),
         )
@@ -527,16 +533,22 @@ class CrawlService:
                     job.status = "failed"
                     job.error = "; ".join(errors)
                 elif errors:
-                    job.status = "success"
+                    job.status = "degraded"
                     job.error = "部分平台失败: " + "; ".join(errors)
                 else:
                     job.status = "success"
                     job.error = None
-                if job.status == "success":
+                if job.status in {"success", "degraded"}:
                     self._last_success_at = _utc_now()
                 self._last = job
                 self._current = None
                 self._persist_status()
+            if job.status in {"success", "degraded"}:
+                # 新数据落库 → 聚合缓存失效并后台预热，看板刷新即拿到新结果
+                from api.cache import invalidate, warm_caches_async
+
+                invalidate()
+                warm_caches_async()
         except Exception as exc:  # noqa: BLE001
             with self._lock:
                 job.status = "failed"

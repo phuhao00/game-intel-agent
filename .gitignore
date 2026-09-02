@@ -7,3 +7,5 @@ __pycache__/
 scrapy.log
 dashboard/node_modules/
 dashboard/dist/
+.codebuddy/settings.local.json
+.claude/settings.local.json

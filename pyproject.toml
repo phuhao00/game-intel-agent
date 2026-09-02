@@ -22,7 +22,7 @@ dependencies = [
 dev = ["pytest>=8.0", "ruff>=0.6"]
 
 [project.scripts]
-game-intel-mcp = "mcp.server:main"
+game-intel-mcp = "game_intel_mcp.server:main"
 game-intel-dashboard = "api.main:main"
 
 [build-system]
@@ -31,4 +31,4 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["crawler*", "mcp*", "api*"]
+include = ["crawler*", "api*", "game_intel_mcp*"]

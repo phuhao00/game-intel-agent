@@ -91,6 +91,16 @@ CREATE TABLE IF NOT EXISTS rankings (
 
 CREATE INDEX IF NOT EXISTS idx_rankings_cat_time ON rankings (platform, category, captured_at DESC);
 
+CREATE INDEX IF NOT EXISTS idx_games_platform ON games (platform);
+CREATE INDEX IF NOT EXISTS idx_games_title ON games (title COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_tags_tag ON tags (tag, tag_type);
+CREATE INDEX IF NOT EXISTS idx_games_updated ON games (updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_games_created ON games (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_player_game_time ON player_stats (game_id, captured_at DESC);
+CREATE INDEX IF NOT EXISTS idx_price_captured ON price_snapshots (captured_at DESC);
+CREATE INDEX IF NOT EXISTS idx_news_captured ON news_items (captured_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ratings_captured ON ratings (captured_at DESC);
+
 -- Cross-platform game linking (optional manual / fuzzy match)
 CREATE TABLE IF NOT EXISTS game_links (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -114,3 +124,34 @@ CREATE TABLE IF NOT EXISTS combo_ideas (
     created_at      TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at      TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+-- Industry intel enrichment (translation + analysis linked to news_items)
+CREATE TABLE IF NOT EXISTS industry_intel_enriched (
+    news_id         INTEGER PRIMARY KEY REFERENCES news_items(id) ON DELETE CASCADE,
+    title_zh        TEXT,
+    summary_zh      TEXT,
+    analysis_zh     TEXT,
+    tags_json       TEXT,
+    entities_json   TEXT,
+    status          TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (status IN ('pending', 'done', 'failed', 'skipped')),
+    enriched_at     TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_industry_enriched_status
+    ON industry_intel_enriched (status, enriched_at DESC);
+
+-- Daily rollups per category
+CREATE TABLE IF NOT EXISTS industry_daily_digest (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    digest_date     TEXT NOT NULL,
+    category        TEXT NOT NULL,
+    summary_zh      TEXT,
+    highlights_json TEXT,
+    item_count      INTEGER NOT NULL DEFAULT 0,
+    created_at      TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (digest_date, category)
+);
+
+CREATE INDEX IF NOT EXISTS idx_industry_digest_date
+    ON industry_daily_digest (digest_date DESC, category);
